@@ -5,13 +5,12 @@ import json
 import os
 from pathlib import Path
 
-import numpy as np
 import torch
 import torchaudio
 
 from env import AttrDict
 from models import Generator
-from representation_utils import prepare_representation
+from representation_utils import load_representation, prepare_representation
 
 
 def load_generator(checkpoint_file, device):
@@ -35,7 +34,10 @@ def load_generator(checkpoint_file, device):
 
 
 def feature_files(input_dir):
-    return sorted(Path(input_dir).rglob("*.npy"))
+    return sorted(
+        list(Path(input_dir).rglob("*.npy"))
+        + list(Path(input_dir).rglob("*.safetensors"))
+    )
 
 
 def wav_files(input_dir):
@@ -67,7 +69,7 @@ def main():
         files = feature_files(args.input_features_dir)
 
         def load_features(path):
-            return prepare_representation(np.load(path), config.input_channels)
+            return load_representation(path, config.input_channels)
 
     else:
         if not args.encoder_checkpoint or not args.encoder_repo:

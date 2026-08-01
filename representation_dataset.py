@@ -5,7 +5,8 @@ import numpy as np
 import torch
 
 from meldataset import load_wav, mel_spectrogram
-from representation_utils import prepare_representation
+from manifest_utils import feature_path
+from representation_utils import load_representation
 
 
 def _audio_to_float(audio):
@@ -33,6 +34,7 @@ class RepresentationDataset(torch.utils.data.Dataset):
         sampling_rate,
         fmin,
         fmax_loss,
+        feature_extension=".npy",
         split=True,
         shuffle=True,
     ):
@@ -57,26 +59,21 @@ class RepresentationDataset(torch.utils.data.Dataset):
         self.sampling_rate = sampling_rate
         self.fmin = fmin
         self.fmax_loss = fmax_loss
+        self.feature_extension = feature_extension
         self.split = split
 
     def _feature_path(self, audio_path):
-        audio_path = os.path.abspath(audio_path)
-        try:
-            relative = os.path.relpath(audio_path, self.audio_root)
-            if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-                raise ValueError
-        except ValueError:
-            relative = os.path.basename(audio_path)
-        return os.path.join(
-            self.features_path, os.path.splitext(relative)[0] + ".npy"
+        return feature_path(
+            audio_path,
+            self.audio_root,
+            self.features_path,
+            self.feature_extension,
         )
 
     def __getitem__(self, index):
         filename = self.audio_files[index]
         feature_filename = self._feature_path(filename)
-        features = prepare_representation(
-            np.load(feature_filename), self.input_channels
-        )
+        features = load_representation(feature_filename, self.input_channels)
 
         audio, sampling_rate = load_wav(filename)
         if sampling_rate != self.sampling_rate:

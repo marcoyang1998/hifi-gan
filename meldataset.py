@@ -4,16 +4,22 @@ import random
 import torch
 import torch.utils.data
 import numpy as np
-from librosa.util import normalize
-from scipy.io.wavfile import read
-from librosa.filters import mel as librosa_mel_fn
+import soundfile as sf
+from torchaudio.functional import melscale_fbanks
+
+from manifest_utils import read_lhotse_manifest, select_speaker_balanced
 
 MAX_WAV_VALUE = 32768.0
 
 
 def load_wav(full_path):
-    sampling_rate, data = read(full_path)
+    data, sampling_rate = sf.read(full_path, dtype='int16', always_2d=False)
     return data, sampling_rate
+
+
+def normalize(audio):
+    maximum = np.max(np.abs(audio))
+    return audio if maximum == 0 else audio / maximum
 
 
 def dynamic_range_compression(x, C=1, clip_val=1e-5):
@@ -53,11 +59,19 @@ def mel_spectrogram(y, n_fft, num_mels, sampling_rate, hop_size, win_size, fmin,
         print('max value is ', torch.max(y))
 
     global mel_basis, hann_window
-    key = str(fmax)+'_'+str(y.device)
+    key = '_'.join(map(str, (sampling_rate, n_fft, num_mels, fmin, fmax, y.device)))
     if key not in mel_basis:
-        mel = librosa_mel_fn(sr=sampling_rate, n_fft=n_fft, n_mels=num_mels,
-                             fmin=fmin, fmax=fmax)
-        mel_basis[key] = torch.from_numpy(mel).float().to(y.device)
+        maximum_frequency = sampling_rate / 2 if fmax is None else fmax
+        mel = melscale_fbanks(
+            n_freqs=n_fft // 2 + 1,
+            f_min=fmin,
+            f_max=maximum_frequency,
+            n_mels=num_mels,
+            sample_rate=sampling_rate,
+            norm='slaney',
+            mel_scale='slaney',
+        ).transpose(0, 1)
+        mel_basis[key] = mel.float().to(y.device)
         hann_window[str(y.device)] = torch.hann_window(win_size).to(y.device)
 
     y = torch.nn.functional.pad(y.unsqueeze(1), (int((n_fft-hop_size)/2), int((n_fft-hop_size)/2)), mode='reflect')
@@ -91,13 +105,30 @@ def get_dataset_filelist(a):
             return name
         return os.path.join(a.input_wavs_dir, name)
 
-    with open(a.input_training_file, 'r', encoding='utf-8') as fi:
-        training_files = [resolve(x)
-                          for x in fi.read().split('\n') if len(x) > 0]
+    if a.input_training_manifest:
+        training_records = read_lhotse_manifest(
+            a.input_training_manifest, a.audio_root
+        )
+        if a.training_num_files > 0:
+            training_records = training_records[:a.training_num_files]
+        training_files = [str(record.audio_path) for record in training_records]
+    else:
+        with open(a.input_training_file, 'r', encoding='utf-8') as fi:
+            training_files = [resolve(x)
+                              for x in fi.read().split('\n') if len(x) > 0]
 
-    with open(a.input_validation_file, 'r', encoding='utf-8') as fi:
-        validation_files = [resolve(x)
-                            for x in fi.read().split('\n') if len(x) > 0]
+    if a.input_validation_manifest:
+        validation_records = read_lhotse_manifest(
+            a.input_validation_manifest, a.audio_root
+        )
+        validation_records = select_speaker_balanced(
+            validation_records, a.validation_num_files, a.validation_seed
+        )
+        validation_files = [str(record.audio_path) for record in validation_records]
+    else:
+        with open(a.input_validation_file, 'r', encoding='utf-8') as fi:
+            validation_files = [resolve(x)
+                                for x in fi.read().split('\n') if len(x) > 0]
     return training_files, validation_files
 
 

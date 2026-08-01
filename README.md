@@ -164,6 +164,43 @@ python inference_spear.py \
   --device cuda
 ```
 
+### Full LibriSpeech CB256 experiment
+
+The repository includes a resumable experiment for the 961-hour LibriSpeech
+training manifest and the following encoder checkpoint:
+
+```
+/storage/home/yangxiaoyu/workspace/unified_encoder/spear_gen/exp-95m-uni-v2-spear-cb8-csv256-ds1-w2v2-token-mixing/iter-100000-avg-2.pt
+```
+
+Features are extracted with BF16 inference and stored without conversion as
+BF16 safetensors. Training converts them to float32 at load time. Outputs are
+kept outside the repository under:
+
+```
+/storage/home/yangxiaoyu/experiments/hifi-gan/librispeech_spear_cb256
+```
+
+Submit the stages in order. The extraction and training stages are idempotent;
+resubmit them after a time limit to continue from completed features or the
+latest paired checkpoint.
+
+```
+mkdir -p /storage/home/yangxiaoyu/experiments/hifi-gan/librispeech_spear_cb256/logs
+bash run/submit_librispeech_spear_cb256.sh smoke
+bash run/submit_librispeech_spear_cb256.sh extract
+bash run/submit_librispeech_spear_cb256.sh verify
+bash run/submit_librispeech_spear_cb256.sh train
+```
+
+After the smoke stage succeeds, the remaining stages can also be dependency
+chained with `bash run/submit_librispeech_spear_cb256.sh all`.
+
+The production job uses eight A100 GPUs, a total batch size of 16, 200 fixed
+speaker-balanced dev-clean cuts, validation and checkpointing every 5,000
+steps, and stops at 200,000 completed optimizer steps. It retains the latest
+five checkpoint pairs and milestones at every 50,000 steps.
+
 
 ## Acknowledgements
 We referred to [WaveGlow](https://github.com/NVIDIA/waveglow), [MelGAN](https://github.com/descriptinc/melgan-neurips) 

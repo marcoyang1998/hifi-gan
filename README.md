@@ -98,8 +98,73 @@ You can generate mel-spectrograms using [Tacotron2](https://github.com/NVIDIA/ta
 Generated wav files are saved in `generated_files_from_mel` by default.<br>
 You can change the path by adding `--output_dir` option.
 
+## Resynthesis from spear_gen representations
+
+This fork can train a 16 kHz HiFi-GAN conditioned on the 512-dimensional,
+approximately 50 Hz output of `spear_gen`. The encoder checkpoint is loaded with
+the architecture used by the 95M `spear_gen` experiment and inference calls its
+`forward_encoder` equivalent on 128-bin fbanks. The encoder is frozen and its
+features are precomputed so it is not copied into every GAN DataLoader worker.
+
+Feature extraction needs the `unified_encoder` environment (including `k2`,
+`lhotse`, and `torchaudio`) and its source checkout:
+
+```
+conda activate encoder
+python extract_spear_features.py \
+  --checkpoint /storage/home/yangxiaoyu/workspace/unified_encoder/spear_gen/exp-95m-uni-v2-spear-cb8-csz1024-ds1-w2v2-token-mixing/iter-100000-avg-2.pt \
+  --encoder-repo /storage/home/yangxiaoyu/workspace/unified_encoder \
+  --input-wavs-dir /path/to/16k/wavs \
+  --input-file /path/to/training.txt \
+  --output-dir /path/to/spear_features \
+  --device cuda
+```
+
+Run the command again for a separate validation file if its audio is not already
+covered. Relative audio paths are preserved below the feature output directory.
+Each `.npy` is stored as `(frames, 512)`.
+
+Train with the representation-specific 16 kHz configuration:
+
+```
+python train.py \
+  --config config_spear_16k.json \
+  --input_wavs_dir /path/to/16k/wavs \
+  --input_features_dir /path/to/spear_features \
+  --input_training_file /path/to/training.txt \
+  --input_validation_file /path/to/validation.txt \
+  --checkpoint_path cp_hifigan_spear
+```
+
+The generator has 512 input channels and an upsampling ratio of 320 samples per
+frame. Waveform targets start 480 samples into the source audio to account for
+the fbank and convolutional-subsampling receptive field. Generated duration is
+the number of encoder frames multiplied by 20 ms, so frontend boundary context
+is not synthesized.
+
+Resynthesize either precomputed representations:
+
+```
+python inference_spear.py \
+  --checkpoint-file cp_hifigan_spear/g_00100000 \
+  --input-features-dir /path/to/features \
+  --output-dir generated_speech \
+  --device cuda
+```
+
+or waveforms end to end in the encoder environment:
+
+```
+python inference_spear.py \
+  --checkpoint-file cp_hifigan_spear/g_00100000 \
+  --input-wavs-dir /path/to/wavs \
+  --encoder-checkpoint /path/to/iter-100000-avg-2.pt \
+  --encoder-repo /storage/home/yangxiaoyu/workspace/unified_encoder \
+  --output-dir generated_speech \
+  --device cuda
+```
+
 
 ## Acknowledgements
 We referred to [WaveGlow](https://github.com/NVIDIA/waveglow), [MelGAN](https://github.com/descriptinc/melgan-neurips) 
 and [Tacotron2](https://github.com/NVIDIA/tacotron2) to implement this.
-

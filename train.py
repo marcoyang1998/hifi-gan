@@ -14,6 +14,7 @@ from torch.distributed import init_process_group
 from torch.nn.parallel import DistributedDataParallel
 from env import AttrDict, build_env
 from meldataset import MelDataset, mel_spectrogram, get_dataset_filelist
+from representation_dataset import RepresentationDataset
 from models import Generator, MultiPeriodDiscriminator, MultiScaleDiscriminator, feature_loss, generator_loss,\
     discriminator_loss
 from utils import plot_spectrogram, scan_checkpoint, load_checkpoint, save_checkpoint
@@ -73,10 +74,31 @@ def train(rank, a, h):
 
     training_filelist, validation_filelist = get_dataset_filelist(a)
 
-    trainset = MelDataset(training_filelist, h.segment_size, h.n_fft, h.num_mels,
-                          h.hop_size, h.win_size, h.sampling_rate, h.fmin, h.fmax, n_cache_reuse=0,
-                          shuffle=False if h.num_gpus > 1 else True, fmax_loss=h.fmax_for_loss, device=device,
-                          fine_tuning=a.fine_tuning, base_mels_path=a.input_mels_dir)
+    input_type = getattr(h, 'input_type', 'mel')
+    if input_type == 'representation':
+        if a.fine_tuning:
+            raise ValueError('--fine_tuning is only supported for mel input')
+        upsample_factor = 1
+        for rate in h.upsample_rates:
+            upsample_factor *= rate
+        if upsample_factor != h.representation_hop_size:
+            raise ValueError(
+                'Generator upsampling factor {} does not match representation '
+                'hop {}'.format(upsample_factor, h.representation_hop_size))
+        trainset = RepresentationDataset(
+            training_filelist, a.input_features_dir, a.input_wavs_dir,
+            h.segment_size, h.representation_hop_size,
+            h.representation_audio_offset, h.input_channels, h.n_fft,
+            h.num_mels, h.win_size, h.sampling_rate, h.fmin,
+            h.fmax_for_loss, split=True,
+            shuffle=False if h.num_gpus > 1 else True)
+    elif input_type == 'mel':
+        trainset = MelDataset(training_filelist, h.segment_size, h.n_fft, h.num_mels,
+                              h.hop_size, h.win_size, h.sampling_rate, h.fmin, h.fmax, n_cache_reuse=0,
+                              shuffle=False if h.num_gpus > 1 else True, fmax_loss=h.fmax_for_loss, device=device,
+                              fine_tuning=a.fine_tuning, base_mels_path=a.input_mels_dir)
+    else:
+        raise ValueError('Unsupported input_type: {}'.format(input_type))
 
     train_sampler = DistributedSampler(trainset) if h.num_gpus > 1 else None
 
@@ -87,10 +109,18 @@ def train(rank, a, h):
                               drop_last=True)
 
     if rank == 0:
-        validset = MelDataset(validation_filelist, h.segment_size, h.n_fft, h.num_mels,
-                              h.hop_size, h.win_size, h.sampling_rate, h.fmin, h.fmax, False, False, n_cache_reuse=0,
-                              fmax_loss=h.fmax_for_loss, device=device, fine_tuning=a.fine_tuning,
-                              base_mels_path=a.input_mels_dir)
+        if input_type == 'representation':
+            validset = RepresentationDataset(
+                validation_filelist, a.input_features_dir, a.input_wavs_dir,
+                h.segment_size, h.representation_hop_size,
+                h.representation_audio_offset, h.input_channels, h.n_fft,
+                h.num_mels, h.win_size, h.sampling_rate, h.fmin,
+                h.fmax_for_loss, split=False, shuffle=False)
+        else:
+            validset = MelDataset(validation_filelist, h.segment_size, h.n_fft, h.num_mels,
+                                  h.hop_size, h.win_size, h.sampling_rate, h.fmin, h.fmax, False, False, n_cache_reuse=0,
+                                  fmax_loss=h.fmax_for_loss, device=device, fine_tuning=a.fine_tuning,
+                                  base_mels_path=a.input_mels_dir)
         validation_loader = DataLoader(validset, num_workers=1, shuffle=False,
                                        sampler=None,
                                        batch_size=1,
@@ -232,6 +262,7 @@ def main():
     parser.add_argument('--group_name', default=None)
     parser.add_argument('--input_wavs_dir', default='LJSpeech-1.1/wavs')
     parser.add_argument('--input_mels_dir', default='ft_dataset')
+    parser.add_argument('--input_features_dir', default='spear_features')
     parser.add_argument('--input_training_file', default='LJSpeech-1.1/training.txt')
     parser.add_argument('--input_validation_file', default='LJSpeech-1.1/validation.txt')
     parser.add_argument('--checkpoint_path', default='cp_hifigan')

@@ -201,6 +201,17 @@ speaker-balanced dev-clean cuts, validation and checkpointing every 5,000
 steps, and stops at 200,000 completed optimizer steps. It retains the latest
 five checkpoint pairs and milestones at every 50,000 steps.
 
+Test-set synthesis and objective evaluation use PESQ-WB, ViSQOL v3.3.3 speech
+mode, and the UTMOS22 Strong model. Install the external evaluation tools once,
+then submit the GPU synthesis/UTMOS stage and dependent CPU metric stage:
+
+```
+bash run/submit_librispeech_spear_cb256.sh test-eval
+```
+
+Generated WAVs, aligned references, per-utterance scores, and clean/other JSON
+summaries are written below the experiment's `evaluation/` directory.
+
 
 ## Acknowledgements
 We referred to [WaveGlow](https://github.com/NVIDIA/waveglow), [MelGAN](https://github.com/descriptinc/melgan-neurips) 

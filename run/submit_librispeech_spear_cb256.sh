@@ -7,8 +7,9 @@ EXP_ROOT=/storage/home/yangxiaoyu/experiments/hifi-gan/librispeech_spear_cb256
 mkdir -p "$EXP_ROOT/logs"
 
 case "${1:-}" in
-  smoke|extract|verify|train)
-    sbatch "$REPO/run/librispeech_spear_cb256_${1}.sh"
+  smoke|extract|verify|train|test-synthesis|test-metrics)
+    stage=${1//-/_}
+    sbatch "$REPO/run/librispeech_spear_cb256_${stage}.sh"
     ;;
   all)
     extract_job=$(sbatch --parsable "$REPO/run/librispeech_spear_cb256_extract.sh")
@@ -18,8 +19,17 @@ case "${1:-}" in
       "$REPO/run/librispeech_spear_cb256_train.sh")
     echo "extract=$extract_job verify=$verify_job train=$train_job"
     ;;
+  test-eval)
+    setup_job=$(sbatch --parsable "$REPO/run/setup_evaluation_tools.sh")
+    synthesis_job=$(sbatch --parsable \
+      "$REPO/run/librispeech_spear_cb256_test_synthesis.sh")
+    metrics_job=$(sbatch --parsable \
+      --dependency="afterok:$setup_job:$synthesis_job" \
+      "$REPO/run/librispeech_spear_cb256_test_metrics.sh")
+    echo "setup=$setup_job synthesis=$synthesis_job metrics=$metrics_job"
+    ;;
   *)
-    echo "usage: $0 {smoke|extract|verify|train|all}" >&2
+    echo "usage: $0 {smoke|extract|verify|train|all|test-synthesis|test-metrics|test-eval}" >&2
     exit 2
     ;;
 esac

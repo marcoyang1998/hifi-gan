@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import warnings
 from pathlib import Path
 
 import torch
@@ -11,6 +12,10 @@ import torchaudio
 from env import AttrDict
 from models import Generator
 from representation_utils import load_representation, prepare_representation
+
+warnings.filterwarnings(
+    "ignore", message=r".*torchaudio\.save_with_torchcodec.*", category=UserWarning
+)
 
 
 def load_generator(checkpoint_file, device):
@@ -55,6 +60,7 @@ def main():
     parser.add_argument("--encoder-repo")
     parser.add_argument("--output-dir", default="generated_files_from_spear")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--skip-existing", action="store_true")
     args = parser.parse_args()
 
     if args.device.startswith("cuda") and not torch.cuda.is_available():
@@ -92,12 +98,14 @@ def main():
         raise RuntimeError("No input files found")
 
     for path in files:
-        features = load_features(path).unsqueeze(0).to(device)
-        generated = generator(features).squeeze(0).cpu()
         relative = path.relative_to(input_root)
         output_path = output_dir / relative.parent / (
             path.stem + "_resynthesized.wav"
         )
+        if args.skip_existing and output_path.is_file():
+            continue
+        features = load_features(path).unsqueeze(0).to(device)
+        generated = generator(features).squeeze(0).cpu()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         torchaudio.save(str(output_path), generated, config.sampling_rate)
         print("{} -> {}".format(path, output_path))

@@ -1,2 +1,25 @@
 __pycache__/
 *.py[cod]
+
+# Editor state.
+.vscode/
+
+# Symlinks into the experiment tree on shared storage
+# (/storage/home/yangxiaoyu/experiments/hifi-gan). Committing these would store
+# a dangling absolute path, not the audio they point at.
+_listen
+_listen2
+
+# Per-experiment SLURM scripts are near-identical clones of one template, seven
+# stages per arm, and there are ~19 arms. run/pipeline_*.sh supersedes them:
+# EXP_NAME and ENCODER_CKPT arrive via `sbatch --export`, so one set of scripts
+# drives any experiment (see run/pipeline_common.sh, run/submit_pipeline.sh).
+#
+# The librispeech_spear_cb256_* set is kept, tracked, as the worked example of
+# the older per-arm layout; librispeech_original_* score the unmodified source
+# audio and are not tied to an arm.
+run/librispeech_*
+!run/librispeech_spear_cb256_*
+!run/librispeech_original_*
+run/submit_librispeech_*
+!run/submit_librispeech_spear_cb256.sh

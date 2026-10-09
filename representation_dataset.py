@@ -6,7 +6,7 @@ import torch
 
 from meldataset import load_wav, mel_spectrogram
 from manifest_utils import feature_path
-from representation_utils import load_representation
+from representation_utils import load_representation, load_unit_tokens
 
 
 def _audio_to_float(audio):
@@ -37,6 +37,8 @@ class RepresentationDataset(torch.utils.data.Dataset):
         feature_extension=".npy",
         split=True,
         shuffle=True,
+        mel_loss_hop_size=None,
+        unit_tokens=None,
     ):
         self.audio_files = list(audio_files)
         if shuffle:
@@ -59,8 +61,29 @@ class RepresentationDataset(torch.utils.data.Dataset):
         self.sampling_rate = sampling_rate
         self.fmin = fmin
         self.fmax_loss = fmax_loss
+        # Hop for the mel reconstruction LOSS, independent of the feature
+        # hop. They coincide for 50 Hz representations, but a 100 Hz input
+        # would otherwise silently change the training objective and make
+        # validation mel error incomparable across experiments.
+        self.mel_loss_hop_size = mel_loss_hop_size or representation_hop_size
         self.feature_extension = feature_extension
         self.split = split
+        # Token mode: the rows are MVQ codebook indexes, not channels. Cropping
+        # below is pure dim-1 slicing and needs no change, but the pad value
+        # does: F.pad defaults to 0, which for tokens is codeword 0 - a real and
+        # frequently used entry - rather than "nothing here".
+        self.unit_tokens = unit_tokens
+        if unit_tokens is not None:
+            self.num_codebooks = int(unit_tokens["num_codebooks"])
+            self.pad_value = int(unit_tokens["padding_index"])
+        else:
+            self.num_codebooks = None
+            self.pad_value = 0
+
+    def _load_input(self, path):
+        if self.unit_tokens is not None:
+            return load_unit_tokens(path, self.num_codebooks)
+        return load_representation(path, self.input_channels)
 
     def _feature_path(self, audio_path):
         return feature_path(
@@ -73,7 +96,7 @@ class RepresentationDataset(torch.utils.data.Dataset):
     def __getitem__(self, index):
         filename = self.audio_files[index]
         feature_filename = self._feature_path(filename)
-        features = load_representation(feature_filename, self.input_channels)
+        features = self._load_input(feature_filename)
 
         audio, sampling_rate = load_wav(filename)
         if sampling_rate != self.sampling_rate:
@@ -106,7 +129,9 @@ class RepresentationDataset(torch.utils.data.Dataset):
                 audio = audio[sample_start : sample_start + self.segment_size]
             else:
                 features = torch.nn.functional.pad(
-                    features, (0, self.frames_per_segment - num_frames)
+                    features,
+                    (0, self.frames_per_segment - num_frames),
+                    value=self.pad_value,
                 )
                 audio = torch.nn.functional.pad(
                     audio, (0, self.segment_size - audio.numel())
@@ -117,7 +142,7 @@ class RepresentationDataset(torch.utils.data.Dataset):
             self.n_fft,
             self.num_mels,
             self.sampling_rate,
-            self.representation_hop_size,
+            self.mel_loss_hop_size,
             self.win_size,
             self.fmin,
             self.fmax_loss,

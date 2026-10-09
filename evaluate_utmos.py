@@ -21,11 +21,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input-manifest", required=True)
     parser.add_argument("--audio-root", required=True)
-    parser.add_argument("--generated-dir", required=True)
+    parser.add_argument("--generated-dir")
+    parser.add_argument(
+        "--use-original-audio",
+        action="store_true",
+        help="Score the manifest's source audio instead of the resynthesized "
+        "audio, to get the natural-speech UTMOS topline for this test set.",
+    )
     parser.add_argument("--output-jsonl", required=True)
     parser.add_argument("--output-summary", required=True)
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
+
+    if not args.use_original_audio and not args.generated_dir:
+        parser.error("--generated-dir is required unless --use-original-audio")
 
     device = torch.device(args.device)
     predictor = torch.hub.load(
@@ -42,7 +51,10 @@ def main():
 
     with open(output_path, "a", encoding="utf-8") as stream:
         for index, record in enumerate(pending, 1):
-            path = generated_path(record, args.audio_root, args.generated_dir)
+            if args.use_original_audio:
+                path = record.audio_path
+            else:
+                path = generated_path(record, args.audio_root, args.generated_dir)
             try:
                 waveform, sample_rate = sf.read(path, dtype="float32")
                 if waveform.ndim > 1:
@@ -69,6 +81,7 @@ def main():
         {
             "metric": "utmos22_strong",
             "model": "tarepan/SpeechMOS:v1.2.0",
+            "audio": "original" if args.use_original_audio else "resynthesized",
             "manifest": args.input_manifest,
             "scores": metric_summary(value["utmos"] for value in successful),
             "errors": len(completed) - len(successful),

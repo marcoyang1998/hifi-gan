@@ -15,6 +15,7 @@ class AudioRecord:
     num_samples: int
     sampling_rate: int
     speaker: str
+    text: str = ""
 
 
 def _open_manifest(path):
@@ -61,6 +62,7 @@ def read_lhotse_manifest(path, audio_root, max_records=0):
                 )
             supervisions = cut.get("supervisions", [])
             speaker = str(supervisions[0].get("speaker", "")) if supervisions else ""
+            text = str(supervisions[0].get("text", "")) if supervisions else ""
             records.append(
                 AudioRecord(
                     cut_id=cut["id"],
@@ -69,6 +71,7 @@ def read_lhotse_manifest(path, audio_root, max_records=0):
                     num_samples=int(recording["num_samples"]),
                     sampling_rate=int(recording["sampling_rate"]),
                     speaker=speaker,
+                    text=text,
                 )
             )
             if max_records > 0 and len(records) >= max_records:

@@ -2,7 +2,7 @@
 #SBATCH -A genai_interns
 #SBATCH -q cpu_lowest
 #SBATCH --cpus-per-task=32
-#SBATCH --mem=96G
+#SBATCH --mem=80G
 #SBATCH --time=24:00:00
 #SBATCH -J hfg_spear_metrics
 #SBATCH -o /storage/home/yangxiaoyu/experiments/hifi-gan/librispeech_spear_cb256/logs/%x_%j.log
@@ -27,6 +27,7 @@ for subset in test-clean test-other; do
     --output-jsonl "$EVAL_ROOT/metrics/${subset}_pesq.jsonl" \
     --output-summary "$EVAL_ROOT/metrics/${subset}_pesq_summary.json" \
     --visqol-pairs-csv "$EVAL_ROOT/metrics/${subset}_visqol_pairs.csv" \
+    --config config_librispeech_spear_cb256_16k.json \
     --num-workers 32
 
   (
@@ -37,9 +38,13 @@ for subset in test-clean test-other; do
       --use_speech_mode
   )
 
+  wer_args=()
+  wer_summary="$EVAL_ROOT/metrics/${subset}_wer_summary.json"
+  [[ -f "$wer_summary" ]] && wer_args=(--wer-summary "$wer_summary")
   "$PY" aggregate_evaluation.py --name "$subset" \
     --pesq-summary "$EVAL_ROOT/metrics/${subset}_pesq_summary.json" \
     --utmos-summary "$EVAL_ROOT/metrics/${subset}_utmos_summary.json" \
     --visqol-csv "$EVAL_ROOT/metrics/${subset}_visqol.csv" \
+    "${wer_args[@]}" \
     --output "$EVAL_ROOT/metrics/${subset}_summary.json"
 done

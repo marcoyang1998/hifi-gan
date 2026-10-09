@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #SBATCH -A genai_interns
-#SBATCH -q cpu_lowest
+#SBATCH -q a100_dev
+#SBATCH -p a100
+#SBATCH --gres=gpu:a100:1
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=64G
-#SBATCH --time=24:00:00
+#SBATCH --time=1:00:00
 #SBATCH -J hfg_spear_verify
 #SBATCH -o /storage/home/yangxiaoyu/experiments/hifi-gan/librispeech_spear_cb256/logs/%x_%j.log
 

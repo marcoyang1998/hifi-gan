@@ -12,6 +12,10 @@
 
 set -euo pipefail
 
+# Compute nodes inherit an unreachable proxy; drop it so the UTMOS step's
+# torch.hub download (tarepan/SpeechMOS) can reach GitHub.
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
+
 REPO=/storage/home/yangxiaoyu/workspace/hifi-gan
 ENCODER_PY=/home/yangxiaoyu/miniconda3/envs/encoder/bin/python
 MOSS_PY=/home/yangxiaoyu/miniconda3/envs/moss-audio/bin/python
@@ -64,6 +68,10 @@ CUDA_VISIBLE_DEVICES=1 "$ENCODER_PY" inference_spear.py \
 other_synthesis=$!
 wait "$clean_synthesis"
 wait "$other_synthesis"
+
+# Prefetch the UTMOS hub model once so the two parallel workers below don't
+# race on torch.hub download/extraction into the shared cache.
+"$MOSS_PY" -c "import torch; torch.hub.load('tarepan/SpeechMOS:v1.2.0', 'utmos22_strong', trust_repo=True); print('prefetched UTMOS', flush=True)"
 
 CUDA_VISIBLE_DEVICES=0 "$MOSS_PY" evaluate_utmos.py \
   --input-manifest "$MANIFEST_ROOT/librispeech_cuts_test-clean.jsonl.gz" \

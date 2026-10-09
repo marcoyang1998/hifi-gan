@@ -78,7 +78,33 @@ def output_extension(output_format):
     return ".safetensors" if output_format == "safetensors" else ".npy"
 
 
-def valid_output(path, output_format, storage_dtype, input_channels=512):
+SAFETENSORS_DTYPES = {
+    "float32": "F32",
+    "float16": "F16",
+    "bfloat16": "BF16",
+    # int16, not uint8: codebook_size=256 fills uint8 exactly (0..255), so the
+    # reserved padding index 256 needs a second byte. Do NOT be tempted to store
+    # token ids in bfloat16 to reuse the float path - bf16 has 8 mantissa bits,
+    # so 255 rounds to 256 and the top codeword of every codebook is silently
+    # rewritten into the padding index.
+    "int16": "I16",
+}
+
+TORCH_DTYPES = {
+    "float32": torch.float32,
+    "float16": torch.float16,
+    "bfloat16": torch.bfloat16,
+    "int16": torch.int16,
+}
+
+NUMPY_DTYPES = {
+    "float32": np.float32,
+    "float16": np.float16,
+    "int16": np.int16,
+}
+
+
+def valid_output(path, output_format, storage_dtype, input_channels):
     try:
         if output_format == "safetensors":
             from safetensors import safe_open
@@ -87,25 +113,16 @@ def valid_output(path, output_format, storage_dtype, input_channels=512):
                 tensor_slice = handle.get_slice("features")
                 shape = tensor_slice.get_shape()
                 dtype = tensor_slice.get_dtype()
-            expected_dtype = {
-                "float32": "F32",
-                "float16": "F16",
-                "bfloat16": "BF16",
-            }[storage_dtype]
             return (
                 len(shape) == 2
                 and shape[1] == input_channels
-                and dtype == expected_dtype
+                and dtype == SAFETENSORS_DTYPES[storage_dtype]
             )
         array = np.load(str(path), mmap_mode="r")
-        expected_dtype = {
-            "float32": np.float32,
-            "float16": np.float16,
-        }[storage_dtype]
         return (
             array.ndim == 2
             and array.shape[1] == input_channels
-            and array.dtype == expected_dtype
+            and array.dtype == NUMPY_DTYPES[storage_dtype]
         )
     except (OSError, ValueError, KeyError):
         return False
@@ -114,11 +131,7 @@ def valid_output(path, output_format, storage_dtype, input_channels=512):
 def save_features(path, features, output_format, storage_dtype):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp-{}".format(os.getpid()))
-    dtype = {
-        "float32": torch.float32,
-        "float16": torch.float16,
-        "bfloat16": torch.bfloat16,
-    }[storage_dtype]
+    dtype = TORCH_DTYPES[storage_dtype]
     features = features.to(dtype).contiguous()
 
     if output_format == "safetensors":
@@ -126,8 +139,10 @@ def save_features(path, features, output_format, storage_dtype):
 
         save_file({"features": features}, str(temporary))
     else:
-        if dtype == torch.bfloat16:
-            raise ValueError("NumPy output cannot store bfloat16")
+        if storage_dtype not in NUMPY_DTYPES:
+            raise ValueError(
+                "NumPy output cannot store {}".format(storage_dtype)
+            )
         with open(temporary, "wb") as stream:
             np.save(stream, features.numpy())
     os.replace(temporary, path)
@@ -179,6 +194,25 @@ def main():
     parser.add_argument("--max-cuts", type=int, default=0)
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument(
+        "--bottleneck-dim",
+        type=int,
+        default=0,
+        help="Emit the checkpoint's N-d encoder_bottleneck output instead of the "
+        "512-d trunk. 0 (default) is the trunk; a checkpoint that has a "
+        "bottleneck and is run without this flag is rejected, not silently "
+        "downgraded (see spear_encoder.SpearFeatureExtractor.__init__).",
+    )
+    parser.add_argument(
+        "--encoder-arch",
+        default="default",
+        help="Zipformer2 architecture family of --checkpoint. 'default' is the "
+        "512-d trunk used by every encoder up to now; 'uni384' is the uniform "
+        "384-d trunk with more layers per stack. The widths are NOT inferable "
+        "from the weights (the attention shapes are genuinely ambiguous), so a "
+        "wrong value fails the strict state_dict load rather than emitting "
+        "mislabelled features. See spear_encoder._ARCHITECTURES.",
+    )
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
@@ -186,6 +220,15 @@ def main():
         parser.error("NumPy output does not support --storage-dtype bfloat16")
 
     rank, world_size, device = distributed_context(args.device)
+    # Built before the resume filter because only the loaded checkpoint knows the
+    # output width, and valid_output needs it: a resumed bn128 run must treat the
+    # 512-d files an earlier trunk run left in the same output dir as invalid and
+    # redo them, which the old hardcoded 512 default did exactly backwards.
+    extractor = SpearFeatureExtractor(
+        args.checkpoint, args.encoder_repo, device, args.bottleneck_dim,
+        args.encoder_arch,
+    )
+    feature_dim = extractor.feature_dim
     if args.input_manifest:
         if not args.audio_root:
             parser.error("--input-manifest requires --audio-root")
@@ -212,18 +255,18 @@ def main():
                 feature_path(record.audio_path, audio_root, output_dir, extension),
                 args.output_format,
                 args.storage_dtype,
+                feature_dim,
             )
         ]
     print(
-        "rank {}/{}: extracting {} cuts on {}".format(
-            rank, world_size, len(records), device
+        "rank {}/{}: extracting {} cuts on {} at {} channels".format(
+            rank, world_size, len(records), device, feature_dim
         ),
         flush=True,
     )
     if not records:
         return
 
-    extractor = SpearFeatureExtractor(args.checkpoint, args.encoder_repo, device)
     processed = 0
     audio_seconds = 0.0
     maximum = 0.0
@@ -233,6 +276,12 @@ def main():
             fbanks = list(pool.map(lambda record: load_fbank(record, extractor), batch))
             outputs = extractor.extract_fbank_batch(fbanks, args.inference_dtype)
             for record, features in zip(batch, outputs):
+                if features.shape[1] != feature_dim:
+                    raise ValueError(
+                        "{} produced {} channels, expected {}".format(
+                            record.cut_id, features.shape[1], feature_dim
+                        )
+                    )
                 if not torch.isfinite(features).all():
                     raise ValueError("Non-finite features for {}".format(record.cut_id))
                 maximum = max(maximum, features.float().abs().max().item())
